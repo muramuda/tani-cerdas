@@ -51,17 +51,24 @@ return`<h2>Cek gejala</h2>${chips(ccrop,CR,"setCC")}<div class="card">${S.map(x=
 <button class="btn sec" onclick="cc={};render()">Hapus pilihan</button><div style="height:14px"></div>${res}`}
 // ====== DIAGNOSA FOTO ONLINE (lewat /api/diagnose) ======
 let fcrop="padi",pred=null,perr="";
-function resize(file,max=1024){return new Promise((ok,no)=>{const im=new Image(),u=URL.createObjectURL(file);
+function resize(file,max=800){return new Promise((ok,no)=>{const im=new Image(),u=URL.createObjectURL(file);
   im.onload=()=>{const s=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement("canvas");
     c.width=Math.round(im.width*s);c.height=Math.round(im.height*s);c.getContext("2d").drawImage(im,0,0,c.width,c.height);
-    URL.revokeObjectURL(u);ok(c.toDataURL("image/jpeg",.82))};
+    URL.revokeObjectURL(u);ok(c.toDataURL("image/jpeg",.72))};
   im.onerror=()=>no(new Error("Foto tidak bisa dibuka"));im.src=u})}
 async function pick(i){const f=i.files[0];i.value="";if(!f)return;pred="loading";perr="";render();
   try{photo=await resize(f);render();
-    const r=await fetch("/api/diagnose",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({image:photo.split(",")[1],tanaman:fcrop,kandidat:D.filter(d=>fcrop==="tidak"?tanOn[d.t]!==false:cocok(d,fcrop)).map(d=>d.n)})});
-    const j=await r.json().catch(()=>({}));
-    if(!r.ok)throw new Error(j.error||"Layanan belum bisa dihubungi");
+    const bd=JSON.stringify({image:photo.split(",")[1],tanaman:fcrop,kandidat:D.filter(d=>fcrop==="tidak"?tanOn[d.t]!==false:cocok(d,fcrop)).map(d=>d.n)});
+    let r,j={};
+    // Coba sampai 3 kali bila AI lambat atau sibuk (batas waktu fungsi gratis pendek)
+    for(let k=0;k<3;k++){
+      try{r=await fetch("/api/diagnose",{method:"POST",headers:{"Content-Type":"application/json"},body:bd});j=await r.json().catch(()=>({}))}
+      catch(err){r=null;j={error:"Layanan belum bisa dihubungi"}}
+      if(r&&r.ok)break;
+      const ulang=!r||r.status>=500||r.status===429||/lama|sibuk/i.test(j.error||"");
+      if(!ulang||k===2)break;
+      await new Promise(z=>setTimeout(z,1200))}
+    if(!r||!r.ok)throw new Error(j.error||"Layanan belum bisa dihubungi");
     pred=j;
   }catch(e){pred=null;perr=navigator.onLine?e.message:"Tidak ada internet. Pakai Cek gejala atau Pustaka, keduanya tetap jalan tanpa internet."}
   render()}
