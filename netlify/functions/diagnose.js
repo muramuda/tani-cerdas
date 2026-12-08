@@ -26,7 +26,7 @@ exports.handler = async (event) => {
   const tan = ["padi", "jagung", "sayur", "tidak"].includes(tanaman) ? tanaman : "tidak";
 
   const prompt = `Kamu membantu petani di Kabupaten Sumba Timur, NTT mengenali hama atau penyakit tanaman dari foto.
-Tanaman yang dipilih petani: ${tan === "tidak" ? "tidak diketahui" : tan}.
+Tanaman yang dipilih petani: ${tan === "tidak" ? "tidak diketahui" : tan === "sayur" ? "cabai" : tan}.
 Daftar kandidat (utamakan memilih dari daftar ini, tulis nama persis sama):
 ${list.map(x => "- " + x).join("\n")}
 Jika foto jelas menunjukkan hal lain di luar daftar, tulis nama umumnya. Jika tanaman tampak sehat atau tidak bisa dipastikan, katakan terus terang.
@@ -46,27 +46,41 @@ Balas HANYA JSON, tanpa teks lain, dengan bentuk:
     if (provider === "gemini") {
       const primary = env("GEMINI_MODEL") || "gemini-flash-latest";
       const fb = (env("GEMINI_FALLBACK_MODELS") || "gemini-flash-latest,gemini-3.1-flash-lite").split(",").map(x => x.trim()).filter(Boolean);
-      // Urutan percobaan: model utama, cadangan, lalu model utama sekali lagi
-      const attempts = [primary, ...fb.filter(m => m !== primary), primary];
+      // Urutan percobaan: model utama, lalu cadangan. Tiap percobaan dibatasi waktunya supaya cadangan sempat dicoba.
+      const attempts = [primary, ...fb.filter(m => m !== primary)];
       const deadline = Date.now() + limit;
-      let r = null;
-      for (const model of attempts) {
-        const left = deadline - Date.now();
-        if (left < 3000) break;
-        r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
-          method: "POST", signal: AbortSignal.timeout(left),
-          headers: { "x-goog-api-key": env("GEMINI_API_KEY"), "content-type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ inline_data: { mime_type: "image/jpeg", data: image } }, { text: prompt }] }],
-            generationConfig: { responseMimeType: "application/json", maxOutputTokens: 1200, ...(model.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}) }
-          })
-        });
-        if (r.ok) break;
-        if (![404, 500, 503, 504].includes(r.status)) break; // 429, 400, 403 dst: tidak perlu dicoba model lain
-        console.log("Gemini " + r.status + " pada model " + model + ", mencoba berikutnya");
-        await new Promise(res => setTimeout(res, 700));
+      // Matikan/minimalkan mode "berpikir" Gemini karena itu penyebab utama lambat.
+      const thinkFor = m => /2\.5/.test(m) ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" };
+      const call = (model, think, ms) => fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+        method: "POST", signal: AbortSignal.timeout(Math.max(1000, ms)),
+        headers: { "x-goog-api-key": env("GEMINI_API_KEY"), "content-type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ inline_data: { mime_type: "image/jpeg", data: image } }, { text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json", maxOutputTokens: 1200, ...(think ? { thinkingConfig: think } : {}) }
+        })
+      });
+      let r = null, timedOut = false;
+      for (let i = 0; i < attempts.length; i++) {
+        const model = attempts[i], left = deadline - Date.now();
+        if (left < 2500) break;
+        const isLast = i === attempts.length - 1;
+        const slice = isLast ? left : Math.max(3500, Math.floor(left * 0.6));
+        try {
+          const think = thinkFor(model);
+          r = await call(model, think, Math.min(slice, left));
+          // Model yang tidak mengenal pengaturan berpikir: ulangi tanpa pengaturan itu
+          if (r.status === 400 && think) r = await call(model, null, Math.min(slice, deadline - Date.now()));
+          timedOut = false;
+          if (r.ok) break;
+          console.log("Gemini " + r.status + " pada model " + model + ", mencoba berikutnya");
+          if ([401, 403].includes(r.status)) break; // kunci salah: model lain tidak akan membantu
+        } catch (e) {
+          r = null; timedOut = true;
+          console.log("Gemini terlalu lama atau gagal pada model " + model + " (" + (e && e.name) + "), mencoba berikutnya");
+        }
+        await new Promise(res => setTimeout(res, 300));
       }
-      if (!r) return out(504, { error: "AI terlalu lama menjawab. Coba foto lagi." });
+      if (!r) return out(timedOut ? 504 : 502, { error: timedOut ? "AI terlalu lama menjawab. Coba foto lagi." : "Layanan AI sedang bermasalah. Coba lagi sebentar lagi." });
       if (r.status === 429) return out(429, { error: "Batas pemakaian gratis tercapai. Coba lagi beberapa menit lagi." });
       if (!r.ok) return out(502, { error: "Layanan AI sedang bermasalah (kode " + r.status + "). Coba lagi sebentar lagi." });
       const j = await r.json();
