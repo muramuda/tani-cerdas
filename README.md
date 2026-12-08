@@ -64,3 +64,4 @@ setup.sql                dijalankan sekali di Supabase > SQL Editor
 5. Buka `/admin/`, login, buka Basis Pengetahuan, Ubah lalu Simpan sekali agar data awal tersalin ke database.
 6. Isinya tidak penting, yang penting ada perubahan.
 7. tambah satu karakter
+8. tambah satu karakter
